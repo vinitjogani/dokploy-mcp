@@ -158,3 +158,46 @@ def test_set_compose_file(token, allow, fake):
     protected = fake.add_compose("dokploy-mcp")
     with pytest.raises(tools.ToolError, match="PROTECTED_SERVICES"):
         call("set_compose_file", compose_id=protected, compose_yaml=WEB)
+
+
+DIND = """x-dind: &dind
+  image: docker:dind
+  privileged: true
+services:
+  dind:
+    <<: *dind
+  runner:
+    image: ghcr.io/actions/actions-runner:latest
+    network_mode: "service:dind"
+"""
+
+
+def test_trusted_services_skip_the_compose_checks(token, settings, fake):
+    settings.ALLOWED_REGISTRIES, settings.ALLOWED_IMAGES = set(), []
+    runner, other = fake.add_compose("runner"), fake.add_compose("blog")
+    settings.TRUSTED_SERVICES = {runner}
+    assert "set_compose_file" in tools.allowed_tools(token)  # offered with no image allowlist at all
+    assert "create_compose_service" not in tools.allowed_tools(token)
+    assert call("get_service", compose_id=runner)["trusted"] is True
+    assert call("get_service", compose_id=other)["trusted"] is False
+    call("set_compose_file", compose_id=runner, compose_yaml=DIND)
+    assert fake.composes[runner]["composeFile"] == DIND
+    with pytest.raises(tools.ToolError, match="disabled"):
+        call("set_compose_file", compose_id=other, compose_yaml=DIND)
+    for bad, reason in [("services: {}\n", "at least one service"), ("services:\n  a: ${{project.SECRET}}\n", r"\$\{\{"),
+                        ("services: [\n", "Invalid YAML")]:
+        with pytest.raises(tools.ToolError, match=reason):
+            call("set_compose_file", compose_id=runner, compose_yaml=bad)
+    assert fake.composes[runner]["composeFile"] == DIND
+
+
+def test_trust_is_by_id_and_never_beats_protection(token, settings, fake):
+    settings.ALLOWED_REGISTRIES, settings.ALLOWED_IMAGES = set(), []
+    runner = fake.add_compose("runner")
+    settings.TRUSTED_SERVICES = {"runner"}  # a name: renaming another service to it must not trust it
+    assert call("get_service", compose_id=runner)["trusted"] is False
+    mcp = fake.add_compose("dokploy-mcp")
+    settings.TRUSTED_SERVICES = {mcp}
+    assert call("get_service", compose_id=mcp)["trusted"] is False
+    with pytest.raises(tools.ToolError, match="PROTECTED_SERVICES"):
+        call("set_compose_file", compose_id=mcp, compose_yaml=DIND)

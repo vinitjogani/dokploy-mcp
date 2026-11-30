@@ -10,7 +10,8 @@ What the tools can never do, whatever the arguments: deploy anything but a GitHu
 Dokploy GitHub App can already see or a raw compose file that passes mcp.compose (allowlisted keys,
 images from ALLOWED_REGISTRIES / ALLOWED_IMAGES only), set Dokploy fields that reach a shell or the
 host (custom command, compose paths outside the checkout, Traefik middlewares/entrypoints),
-touch non-compose services, change PROTECTED_SERVICES, route a host that belongs to another
+touch non-compose services, change PROTECTED_SERVICES, skip the compose checks for any service but the
+TRUSTED_SERVICES ids, route a host that belongs to another
 service, the Dokploy panel or PROTECTED_HOSTS, or show env values and webhook tokens.
 """
 import inspect
@@ -31,6 +32,7 @@ READ, WRITE, DESTRUCTIVE = "read", "write", "destructive"
 MAX_OUTPUT = 60_000  # characters; keeps results inside every client's tool-result limit
 TOOLS = {}
 RAW_COMPOSE_TOOLS = {"create_compose_service", "set_compose_file"}  # only offered once an allowlist is set
+TRUSTED_COMPOSE_TOOLS = {"set_compose_file"}  # ...or, for this one, once TRUSTED_SERVICES is set
 
 
 class ToolError(Exception):
@@ -57,7 +59,8 @@ def tool(kind):
 
 def allowed_tools(token):
     return {n: s for n, s in TOOLS.items() if (s[2] != DESTRUCTIVE or SCOPE_DESTRUCTIVE in token.scope.split())
-            and (n not in RAW_COMPOSE_TOOLS or compose_file.raw_compose_enabled())}
+            and (n not in RAW_COMPOSE_TOOLS or compose_file.raw_compose_enabled()
+                 or (n in TRUSTED_COMPOSE_TOOLS and settings.TRUSTED_SERVICES))}
 
 
 def list_tools(token):
@@ -172,6 +175,11 @@ def is_protected(c):
     return own_host or bool({n.lower() for n in names} & settings.PROTECTED_SERVICES)
 
 
+def is_trusted(c):
+    """TRUSTED_SERVICES (by compose id only), unless protected."""
+    return c["composeId"] in settings.TRUSTED_SERVICES and not is_protected(c)
+
+
 def compose(compose_id, write=False):
     """Fetch a compose service; for changes, refuse the protected ones."""
     c = api("compose.one", composeId=compose_id)
@@ -219,7 +227,7 @@ def summarize(c):
         "environment": c["environment"]["name"], "source": "github" if repo_of(c) else c.get("sourceType"),
         "repo": repo_of(c), "branch": c.get("branch"),
         "compose_path": c.get("composePath"), "auto_deploy": c.get("autoDeploy"), "watch_paths": c.get("watchPaths"),
-        "env_keys": env_keys(c.get("env")), "protected": is_protected(c),
+        "env_keys": env_keys(c.get("env")), "protected": is_protected(c), "trusted": is_trusted(c),
         "domains": [{"domain_id": d["domainId"], "url": f"{'https' if d['https'] else 'http'}://{d['host']}{d['path'] or ''}",
                      "service": d["serviceName"], "port": d["port"]} for d in c.get("domains") or []],
         "recent_deployments": [{"deployment_id": d["deploymentId"], "title": d["title"], "status": d["status"],
@@ -352,9 +360,14 @@ def create_compose_service(project: ProjectName, name: Slug, compose_yaml: Compo
 def set_compose_file(compose_id: Id, compose_yaml: ComposeFile):
     """Replace a service's compose file with raw content (same rules as create_compose_service).
     A service deployed from GitHub switches to this file and stops auto-deploying; update_service
-    with `repo` (and auto_deploy=true) switches it back. Takes effect on the next deploy_service."""
-    compose(compose_id, write=True)
-    compose_file.validate(compose_yaml)
+    with `repo` (and auto_deploy=true) switches it back. Takes effect on the next deploy_service.
+    Services marked `trusted` in get_service (the server's TRUSTED_SERVICES) skip those rules:
+    any valid compose file is accepted, privileged containers and host options included."""
+    c = compose(compose_id, write=True)
+    if is_trusted(c):
+        compose_file.validate_trusted(compose_yaml)
+    else:
+        compose_file.validate(compose_yaml)
     api("compose.update", {"composeId": compose_id, "sourceType": "raw", "composeFile": compose_yaml, "autoDeploy": False})
     return summarize(compose(compose_id))
 

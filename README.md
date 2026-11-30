@@ -68,6 +68,19 @@ rest is refused with an error naming the offending key:
 Raw services do not auto-deploy: the agent changes the tag and calls `deploy_service` (or uses
 `pull_policy: always` to re-pull the same tag on every deploy).
 
+## Trusted services
+
+Some stacks cannot pass those checks by design, for example a self-hosted GitHub Actions runner
+that needs a privileged Docker-in-Docker engine. List their compose ids (`compose_id` from
+`get_service`) in `TRUSTED_SERVICES` and `set_compose_file` accepts any compose file for them: only
+the size limit, the `${{...}}` ban and "it is YAML with services" still apply. Everything else is
+unchanged: they cannot be created this way (create the service in Dokploy, then trust its id),
+`PROTECTED_SERVICES` and this server always win over trust, and trust follows the id only, so
+renaming another service cannot make it trusted. `get_service` shows `"trusted": true`.
+
+This hands root on the host to whoever holds a token, which the security model below otherwise
+rules out: list only services you would let an agent run anything in.
+
 ## Approvals for destructive tools
 
 Destructive tools are separate tools, annotated `destructiveHint: true`, so every client can gate
@@ -86,7 +99,7 @@ them on their own:
 Assume a prompt-injected agent holds a valid token. Everything below holds anyway; each is
 enforced in code and covered by tests.
 
-* **Only your code is deployed.** A repo must be one the Dokploy GitHub App can already access
+* **Only your code is deployed** (except in `TRUSTED_SERVICES`, see above). A repo must be one the Dokploy GitHub App can already access
   (checked live), and the branch must exist. Raw compose files are off unless you set an image
   allowlist, and then pass the checks above (only images you allow, nothing that reaches the
   host). No custom git URLs or custom `docker` commands: those give root on the host. Only

@@ -187,3 +187,20 @@ def validate(text):
     for name, service in services.items():
         check_service(name, service, volumes, networks)
     return text
+
+
+def validate_trusted(text):
+    """The only checks left for TRUSTED_SERVICES: size, no Dokploy ${{...}} references (they could
+    copy other services' secrets into this one), and a YAML mapping with services. Anchors are fine
+    here; the full YAML loader is still the safe one."""
+    if len(text.encode()) > MAX_SIZE:
+        raise ComposeError(f"The compose file is larger than {MAX_SIZE // 1024} KiB.")
+    if "${{" in text:
+        raise ComposeError("Dokploy ${{...}} references are not allowed.")
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ComposeError(f"Invalid YAML: {exc}") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("services"), dict) or not doc["services"]:
+        raise ComposeError("The compose file needs at least one service.")
+    return text

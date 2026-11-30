@@ -44,6 +44,12 @@ DOMAINS = [d.strip(".").lower() for d in env_list("DOMAINS", _public.hostname.pa
 # PUBLIC_BASE_URL, or named dokploy-mcp). Matched case-insensitively against the service's id,
 # name, appName, or GitHub repository ("owner/name" or "name").
 PROTECTED_SERVICES = {s.lower() for s in env_list("PROTECTED_SERVICES")} | {"dokploy-mcp"}
+# Compose services whose compose file set_compose_file may replace without the raw compose checks
+# (privileged containers, host options, any image, YAML anchors...), e.g. a CI runner stack that
+# needs Docker-in-Docker. That is root on the host for whoever holds a token, so list only services
+# you would let an agent run anything in. Matched by Dokploy compose id only: names can be changed
+# with rename_service, ids cannot. PROTECTED_SERVICES (and this server itself) always win.
+TRUSTED_SERVICES = set(env_list("TRUSTED_SERVICES"))
 # Hosts that may never be routed to a service (the Dokploy panel, this server, ...).
 PROTECTED_HOSTS = {h.lower() for h in env_list("PROTECTED_HOSTS")} | {_public.hostname}
 # Raw compose deploys (no GitHub repo) are off unless one of these is set. Every image in such a
